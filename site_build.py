@@ -11,16 +11,27 @@ joten joka yö luetaan kannasta vain uusin keruu ja tiivistetty historia, ei kok
 Sivu itse on web/index.html; data kirjoitetaan kansioon <out>/data/.
 """
 import argparse
+import bisect
 import datetime as dt
 import json
+import math
 import os
 import shutil
 import sys
+from collections import defaultdict
 
 from flightwatch import init_db, load_config
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HISTORY_RUNS = 60  # montako viimeisintä keruuta näytetään lähtöpäiväkohtaisessa historiassa
+HISTORY_RUNS = 110  # montako viimeisintä keruuta näytetään lähtöpäiväkohtaisessa historiassa
+#                    (lähtöpäivää seurataan enintään ~106 päivää, joten koko seuranta mahtuu)
+ANALYSIS_DAYS = 365  # analyysit lasketaan näin monen päivän keruista
+WAIT_HORIZON = 14    # "ostaa vai odottaa": tarkastellaan seuraavia näin monta päivää
+WAIT_DROP = 0.05     # ... ja lasketaan, laskiko hinta vähintään näin paljon (5 %)
+LEAD_WINDOW = 10     # "onko hinta hyvä": verrataan hintoihin, joissa lähtöön oli ±10 pv yhtä paljon
+# Seuranta päättyy 15 pv ennen lähtöä, joten 14 pv odotusta voi arvioida vasta 29 pv:stä alkaen
+LEAD_BUCKETS = [(29, 44), (45, 59), (60, 89), (90, 365)]
+MIN_PCT_N = 30       # vertailuhintoja vähintään näin monta, jotta prosenttipiste näytetään
 
 
 def trip_key(n):
@@ -114,6 +125,110 @@ def full_runs(conn):
     return full
 
 
+def lead_bucket(lead):
+    for lo, hi in LEAD_BUCKETS:
+        if lo <= lead <= hi:
+            return lo
+    return None
+
+
+class Acc:
+    """Kerää yhden reitin (tai kaikkien reittien yhteiset) analyysit yhdelle matkan pituudelle."""
+
+    def __init__(self):
+        self.ch_sum = defaultdict(float)  # päivittäinen hinnan muutos (log) per päivää ennen lähtöä
+        self.ch_n = defaultdict(int)
+        self.wait = defaultdict(lambda: [0, 0, 0.0])  # bucket -> [havaintoja, laskuja, muutos-summa]
+
+    def add_series(self, seq, latest_day):
+        """seq: yhden lähtöpäivän havainnot aikajärjestyksessä [(keruupäivä, pv ennen lähtöä, hinta)].
+        Hintakäyrä lasketaan saman lähtöpäivän peräkkäisten havaintojen muutoksista, joten
+        kalliit ja halvat lähtöpäivät eivät vinouta sitä."""
+        for (_, l1, p1), (_, l2, p2) in zip(seq, seq[1:]):
+            gap = l1 - l2
+            if 0 < gap <= 7 and p1 > 0 and p2 > 0:
+                daily = (math.log(p2) - math.log(p1)) / gap
+                for lead in range(l2, l1):
+                    self.ch_sum[lead] += daily
+                    self.ch_n[lead] += 1
+        for k, (rd, lead, p) in enumerate(seq):
+            # Vain havainnot, joiden jälkeen koko horisontti on ehditty seurata (muuten tulos vinoutuu)
+            if (latest_day - rd).days < WAIT_HORIZON or lead - WAIT_HORIZON < seq[-1][1]:
+                continue
+            fut = []
+            for rd2, _, q in seq[k + 1:]:
+                if (rd2 - rd).days > WAIT_HORIZON:
+                    break
+                fut.append(q)
+            b = lead_bucket(lead)
+            if not fut or b is None:
+                continue
+            w = self.wait[b]
+            w[0] += 1
+            w[1] += min(fut) <= p * (1 - WAIT_DROP)
+            w[2] += fut[-1] / p - 1
+
+    def result(self):
+        curve = []
+        if self.ch_n:
+            idx = 0.0
+            curve.append([max(self.ch_n) + 1, 0.0])
+            for lead in range(max(self.ch_n), min(self.ch_n) - 1, -1):
+                if self.ch_n.get(lead, 0) >= 5:
+                    idx += self.ch_sum[lead] / self.ch_n[lead]
+                curve.append([lead, round(100 * (math.exp(idx) - 1), 1)])
+        wait = [{"from": lo, "to": hi, "n": self.wait[lo][0],
+                 "drop": round(self.wait[lo][1] / self.wait[lo][0], 3),
+                 "chg": round(self.wait[lo][2] / self.wait[lo][0], 3)}
+                for lo, hi in LEAD_BUCKETS if self.wait[lo][0]]
+        return {"curve": curve, "curve_n": sum(self.ch_n.values()), "wait": wait,
+                "horizon": WAIT_HORIZON, "drop": WAIT_DROP}
+
+
+def analyze_route(obs, latest, latest_day, acc_all):
+    """obs[trip][lähtöpäivä] = [(keruu, hinta)] aikajärjestyksessä (vain täydet keruut).
+    Palauttaa reitin analyysit ja arviot uusimman keruun hinnoista."""
+    res = {}
+    for trip, dates in obs.items():
+        acc = Acc()
+        by_lead = defaultdict(list)  # pv ennen lähtöä -> hinnat (vertailua varten)
+        for out_date, pts in dates.items():
+            od = dt.date.fromisoformat(out_date)
+            seq = []
+            for run, p in pts:
+                rd = dt.date.fromisoformat(run[:10])
+                seq.append((rd, (od - rd).days, p))
+            acc.add_series(seq, latest_day)
+            acc_all.setdefault(trip, Acc()).add_series(seq, latest_day)
+            for _, lead, p in seq:
+                by_lead[lead].append(p)
+        for v in by_lead.values():
+            v.sort()
+        now = {}
+        for out_date, pts in dates.items():
+            if pts[-1][0] != latest:
+                continue
+            price = pts[-1][1]
+            lead = (dt.date.fromisoformat(out_date) - latest_day).days
+            below = total = 0
+            for lv in range(lead - LEAD_WINDOW, lead + LEAD_WINDOW + 1):
+                v = by_lead.get(lv)
+                if v:
+                    below += bisect.bisect_left(v, price)
+                    total += len(v)
+            prior = [p for _, p in pts[:-1]]
+            now[out_date] = {
+                "pct": round(below / total, 3) if total >= MIN_PCT_N else None,
+                "n": total,
+                "low": bool(len(prior) >= 5 and price < min(prior)),  # alin tälle lähtöpäivälle
+                "prev": prior[-1] if prior else None,
+                "min": min(prior) if prior else None,
+                "obs": len(pts),
+            }
+        res[trip] = dict(acc.result(), now=now)
+    return res
+
+
 def write_json(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
@@ -159,6 +274,11 @@ def build(conn, out, max_min, active=None):
             r["now"][k] = {"price": price, "out": out_date, "ret": ret, "airlines": airlines,
                            "tfs": gf_tfs(o, d, out_date, ret)}
 
+    latest_day = dt.date.fromisoformat(latest[:10])
+    since = (latest_day - dt.timedelta(days=ANALYSIS_DAYS)).isoformat()
+    hist_idx = {r: i for i, r in enumerate(runs[runs.index(hist_from):])}
+    acc_all = {}
+    deals = []
     for route in sorted(routes):
         o, d = route.split("-", 1)
         # Uusimman keruun kaikki tallennetut vaihtoehdot
@@ -175,16 +295,43 @@ def build(conn, out, max_min, active=None):
                 links[key] = gf_tfs(o, d, row[0], row[1])
         write_json(os.path.join(out, "data", "latest", f"{route}.json"),
                    {"run": latest, "rows": rows, "links": links})
-        # Lähtöpäiväkohtainen historia viimeisistä keruista
-        hist = {}
+        # Halvin hinta per lähtöpäivä kaikista täysistä keruista: historia ja analyysit
+        obs = {}
         for run, out_date, n, price in conn.execute(
                 "SELECT collected_at, outbound_date, trip_len, price FROM fare_min "
                 "WHERE origin = ? AND destination = ? AND collected_at >= ? ORDER BY collected_at",
-                (o, d, hist_from)):
-            if run not in full:
-                continue
-            hist.setdefault(trip_key(n), {}).setdefault(out_date, []).append([run, price])
+                (o, d, min(since, hist_from))):
+            if run in full:
+                obs.setdefault(trip_key(n), {}).setdefault(out_date, []).append((run, price))
+        # Historia tiiviisti: keruut listana, pisteet [keruun indeksi, hinta]
+        hist = {"runs": list(hist_idx), "t": {
+            t: {od: [[hist_idx[r], p] for r, p in pts if r in hist_idx] for od, pts in dates.items()}
+            for t, dates in obs.items()}}
         write_json(os.path.join(out, "data", "hist", f"{route}.json"), hist)
+        an = analyze_route(obs, latest, latest_day, acc_all)
+        write_json(os.path.join(out, "data", "analysis", f"{route}.json"), an)
+        # Parhaat löydöt: halvimmat suhteessa reitin tavalliseen hintaan samalla etukäteisajalla
+        cheapest = {}
+        for row in rows:  # rivit on järjestetty hinnan mukaan lähtö- ja paluupäivän sisällä
+            cheapest.setdefault((row[0], row[1]), row)
+        for (out_date, ret), row in cheapest.items():
+            n = (dt.date.fromisoformat(ret) - dt.date.fromisoformat(out_date)).days if ret else None
+            t = trip_key(n)
+            a = an.get(t, {}).get("now", {}).get(out_date)
+            if a and a["pct"] is not None and a["pct"] <= 0.1:
+                deals.append({"route": route, "trip": t, "out": out_date, "ret": ret, "price": row[2],
+                              "airlines": row[3], "stops": row[4], "pct": a["pct"], "low": a["low"],
+                              "prev": a["prev"], "tfs": links.get(f"{out_date}|{ret or ''}")})
+    write_json(os.path.join(out, "data", "analysis", "_all.json"),
+               {t: a.result() for t, a in acc_all.items()})
+    # Enintään 2 löytöä per kohde, ettei yksi kohde täytä listaa
+    deals.sort(key=lambda x: (x["pct"], x["price"]))
+    per_route = defaultdict(int)
+    top = []
+    for x in deals:
+        if per_route[x["route"]] < 2:
+            per_route[x["route"]] += 1
+            top.append(x)
 
     write_json(os.path.join(out, "data", "overview.json"), {
         "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
@@ -192,6 +339,7 @@ def build(conn, out, max_min, active=None):
         "n_runs": len(runs),
         "max_hours": round(max_min / 60) if max_min < 10 ** 8 else None,
         "routes": routes,
+        "deals": top[:12],
     })
     print(f"Sivu rakennettu: {out} ({len(routes)} reittiä, {len(runs)} keruuta, uusin {latest})")
 
