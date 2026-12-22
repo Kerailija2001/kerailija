@@ -855,7 +855,7 @@ def health_check(stats, provider_name):
     # Osa reiteistä on aidosti tyhjiä (pienet kentät, liian kaukaiset päivät), joten raja on matala.
     # Sivurakenteen hajoaminen näkyy virheinä (failed), ei tyhjinä tuloksina.
     ratio = stats["with_fares"] / stats["attempted"]
-    if ratio < 0.15 and stats["attempted"] >= 10 or stats["with_fares"] == 0:
+    if stats["attempted"] >= 10 and (ratio < 0.15 or stats["with_fares"] == 0):
         problems.append(
             f"Vain {stats['with_fares']}/{stats['attempted']} hausta ({ratio:.0%}) palautti hintoja. "
             "Google on voinut muuttaa sivuaan, tai suostumusseinä/rajoitus estää haut."
@@ -965,6 +965,8 @@ def main():
                     help="--test-route: menopaluun pituus päivinä (oletus: configin ensimmäinen)")
     ap.add_argument("--shard", default="1/1", metavar="K/N",
                     help="Aja vain K:s N:stä osasta hakuja (rinnakkaisajoa varten), esim. 2/6")
+    ap.add_argument("--destinations", metavar="BKK,SIN",
+                    help="Kerää vain nämä kohteet (pilkulla eroteltuna); oletus: kaikki configista")
     ap.add_argument("--collected-at", metavar="ISO-AIKA",
                     help="Yhteinen keruuaikaleima rinnakkaisille osille, esim. 2026-11-15T01:00:00+00:00")
     ap.add_argument("--db-check", action="store_true", help="Testaa kantayhteys ja tulosta rivimäärät")
@@ -978,6 +980,13 @@ def main():
         sys.exit("--shard muodossa K/N, esim. 2/6")
 
     cfg = load_config(args.config)
+    if args.destinations:
+        wanted = [d.strip().upper() for d in args.destinations.split(",") if d.strip()]
+        unknown = [d for d in wanted if d not in cfg["destinations"]]
+        if unknown:
+            sys.exit(f"Tuntemattomat kohteet configissa: {', '.join(unknown)}")
+        cfg["destinations"] = wanted
+        print(f"Kohteet tällä ajolla: {', '.join(wanted)}")
     try:
         conn = init_db(args.db)
     except RuntimeError as e:

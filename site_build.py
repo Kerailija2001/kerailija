@@ -103,7 +103,8 @@ def aggregate(conn, max_min):
     return latest
 
 
-FULL_RUN_SHARE = 0.5  # keruu on täysi, jos siinä on vähintään puolet lähiaikojen suurimmasta
+FULL_RUN_SHARE = 0.25  # keruu on täysi, jos siinä on vähintään neljännes lähiaikojen suurimmasta
+#                        (kohteet kerätään vuorotellen kolmessa osassa, joten yksi päivä on ~1/3)
 FULL_RUN_WINDOW = 7   # verrataan näin moneen viimeisimpään keruuseen (sen omaan mukaan lukien)
 
 
@@ -259,6 +260,7 @@ def build(conn, out, max_min, active=None):
 
     # Yleiskuva: halvin per kohde ja matkan pituus jokaisesta keruusta (pieni taulu)
     routes = {}
+    route_latest = {}  # reitin uusin keruu (kohteet kerätään vuorotellen, eivät kaikki samana päivänä)
     for run, o, d, n, price, out_date, airlines in conn.execute(
             "SELECT collected_at, origin, destination, trip_len, price, outbound_date, airlines "
             "FROM dest_min ORDER BY collected_at"):
@@ -269,10 +271,11 @@ def build(conn, out, max_min, active=None):
         r = routes.setdefault(f"{o}-{d}", {"trend": {}, "now": {}})
         k = trip_key(n)
         r["trend"].setdefault(k, []).append([run, price])
-        if run == latest:
-            ret = ret_date(out_date, n)
-            r["now"][k] = {"price": price, "out": out_date, "ret": ret, "airlines": airlines,
-                           "tfs": gf_tfs(o, d, out_date, ret)}
+        # Rivit tulevat aikajärjestyksessä: viimeinen jää voimaan reitin uusimpana hintana
+        route_latest[f"{o}-{d}"] = run
+        ret = ret_date(out_date, n)
+        r["now"][k] = {"price": price, "out": out_date, "ret": ret, "airlines": airlines,
+                       "run": run, "tfs": gf_tfs(o, d, out_date, ret)}
 
     latest_day = dt.date.fromisoformat(latest[:10])
     since = (latest_day - dt.timedelta(days=ANALYSIS_DAYS)).isoformat()
@@ -281,20 +284,21 @@ def build(conn, out, max_min, active=None):
     deals = []
     for route in sorted(routes):
         o, d = route.split("-", 1)
-        # Uusimman keruun kaikki tallennetut vaihtoehdot
+        route_run = route_latest.get(route, latest)
+        # Reitin uusimman keruun kaikki tallennetut vaihtoehdot
         rows = [list(r) for r in conn.execute(
             "SELECT outbound_date, return_date, price, airlines, stops, duration_min, flight_numbers "
             "FROM fares WHERE collected_at = ? AND origin = ? AND destination = ? AND " + DUR_FILTER +
             " "
             "ORDER BY outbound_date, return_date, price",
-            (latest, o, d, max_min))]
+            (route_run, o, d, max_min))]
         links = {}
         for row in rows:
             key = f"{row[0]}|{row[1] or ''}"
             if key not in links:
                 links[key] = gf_tfs(o, d, row[0], row[1])
         write_json(os.path.join(out, "data", "latest", f"{route}.json"),
-                   {"run": latest, "rows": rows, "links": links})
+                   {"run": route_run, "rows": rows, "links": links})
         # Halvin hinta per lähtöpäivä kaikista täysistä keruista: historia ja analyysit
         obs = {}
         for run, out_date, n, price in conn.execute(
@@ -308,7 +312,7 @@ def build(conn, out, max_min, active=None):
             t: {od: [[hist_idx[r], p] for r, p in pts if r in hist_idx] for od, pts in dates.items()}
             for t, dates in obs.items()}}
         write_json(os.path.join(out, "data", "hist", f"{route}.json"), hist)
-        an = analyze_route(obs, latest, latest_day, acc_all)
+        an = analyze_route(obs, route_run, latest_day, acc_all)
         write_json(os.path.join(out, "data", "analysis", f"{route}.json"), an)
         # Parhaat löydöt: halvimmat suhteessa reitin tavalliseen hintaan samalla etukäteisajalla
         cheapest = {}
