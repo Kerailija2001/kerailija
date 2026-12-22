@@ -966,7 +966,8 @@ def main():
     ap.add_argument("--shard", default="1/1", metavar="K/N",
                     help="Aja vain K:s N:stä osasta hakuja (rinnakkaisajoa varten), esim. 2/6")
     ap.add_argument("--destinations", metavar="BKK,SIN",
-                    help="Kerää vain nämä kohteet (pilkulla eroteltuna); oletus: kaikki configista")
+                    help="Kerää vain nämä kohteet (pilkulla eroteltuna) tai 'all' = kaikki; "
+                         "oletus: configin rotation_days-vuorottelu")
     ap.add_argument("--collected-at", metavar="ISO-AIKA",
                     help="Yhteinen keruuaikaleima rinnakkaisille osille, esim. 2026-11-15T01:00:00+00:00")
     ap.add_argument("--db-check", action="store_true", help="Testaa kantayhteys ja tulosta rivimäärät")
@@ -980,13 +981,23 @@ def main():
         sys.exit("--shard muodossa K/N, esim. 2/6")
 
     cfg = load_config(args.config)
-    if args.destinations:
+    if args.destinations and args.destinations.strip().lower() != "all":
         wanted = [d.strip().upper() for d in args.destinations.split(",") if d.strip()]
         unknown = [d for d in wanted if d not in cfg["destinations"]]
         if unknown:
             sys.exit(f"Tuntemattomat kohteet configissa: {', '.join(unknown)}")
         cfg["destinations"] = wanted
         print(f"Kohteet tällä ajolla: {', '.join(wanted)}")
+    elif not args.destinations and int(cfg.get("rotation_days") or 1) > 1:
+        # Kohteet vuorotellen: päivässä vain osa kohteista, jotta Google-hakuja
+        # tulee vähemmän per kone/IP. Ryhmä määräytyy keruupäivästä, joten kaikki
+        # rinnakkaiset osat valitsevat saman ryhmän. --destinations all ohittaa.
+        rotation = int(cfg["rotation_days"])
+        day = (dt.date.fromisoformat(args.collected_at[:10]) if args.collected_at
+               else dt.date.today())
+        group = day.toordinal() % rotation
+        cfg["destinations"] = cfg["destinations"][group::rotation]
+        print(f"Kohderyhmä {group + 1}/{rotation} ({day}): {', '.join(cfg['destinations'])}")
     try:
         conn = init_db(args.db)
     except RuntimeError as e:
