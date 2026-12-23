@@ -71,7 +71,7 @@ jobs:
       - name: Osalista
         id: shards
         run: |
-          SHARDS=100
+          SHARDS=256
           echo "count=$SHARDS" >> "$GITHUB_OUTPUT"
           echo "shards=$(python -c "import json; print(json.dumps(list(range(1, $SHARDS + 1))))")" >> "$GITHUB_OUTPUT"
 
@@ -86,7 +86,7 @@ jobs:
       # 100 osaa = 100 eri konetta ja IP-osoitetta, ~45-50 hakua kullakin. Google sulkee
       # GitHubin koneen IP:n tyypillisesti 50 haun jälkeen. Ilmaisella tilillä enintään
       # 20 konetta kerrallaan, loput jonottavat (jokainen saa uuden koneen ja IP:n).
-      max-parallel: 20
+      max-parallel: 10
       matrix:
         shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
     steps:
@@ -96,7 +96,9 @@ jobs:
           python-version: "3.11"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Keruu, osa ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
+      - name: Satunnainen aloitusviive
+        run: sleep $((RANDOM % 45))
+              - name: Keruu, osa ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
         run: >
           python flightwatch.py
           --shard ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
