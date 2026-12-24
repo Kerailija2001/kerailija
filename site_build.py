@@ -103,7 +103,7 @@ def aggregate(conn, max_min):
     return latest
 
 
-FULL_RUN_SHARE = 0.25  # keruu on täysi, jos siinä on vähintään neljännes lähiaikojen suurimmasta
+FULL_RUN_SHARE = 0.15  # keruu on täysi, jos siinä on vähintään 15 % lähiaikojen suurimmasta (rotaatiopäivä on ~1/3 kohteista)
 #                        (kohteet kerätään vuorotellen kolmessa osassa, joten yksi päivä on ~1/3)
 FULL_RUN_WINDOW = 7   # verrataan näin moneen viimeisimpään keruuseen (sen omaan mukaan lukien)
 
