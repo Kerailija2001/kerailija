@@ -86,7 +86,7 @@ jobs:
       # 100 osaa = 100 eri konetta ja IP-osoitetta, ~45-50 hakua kullakin. Google sulkee
       # GitHubin koneen IP:n tyypillisesti 50 haun jälkeen. Ilmaisella tilillä enintään
       # 20 konetta kerrallaan, loput jonottavat (jokainen saa uuden koneen ja IP:n).
-      max-parallel: 10
+      max-parallel: 5
       matrix:
         shard: ${{ fromJSON(needs.prepare.outputs.shards) }}
     steps:
