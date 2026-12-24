@@ -161,7 +161,7 @@ function renderOverview() {
   app.innerHTML = `
     <div class="head"><div>
       <h1>Lentohinnat ${origins.length === 1 ? "– lähtö " + esc(name(origins[0])) : ""}</h1>
-      <div class="muted small">Uusin keruu ${esc(fdateY(overview.latest))} · ${overview.n_runs} keruuta · menopaluun kokonaishinta, 1 aikuinen${overview.max_hours ? ` · menomatka enintään ${overview.max_hours} h` : ""}</div>
+      <div class="muted small">Uusin keruu ${esc(fdateY(overview.latest))} · ${overview.n_runs} keruuta${overview.searches_ok != null ? ` · hintoja ${overview.searches_ok} hausta${overview.searches_failed ? `, ${overview.searches_failed} virhettä` : ""}` : ""} · menopaluun kokonaishinta, 1 aikuinen${overview.max_hours ? ` · menomatka enintään ${overview.max_hours} h` : ""}</div>
     </div></div>
     <div class="card scroll">
       <h2>Halvimmat hinnat nyt</h2>
