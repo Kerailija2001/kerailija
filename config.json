@@ -11,7 +11,7 @@
   "max_duration_hours": 24,
   "currency": "EUR",
   "language": "fi",
-  "sleep_seconds": 2.0,
+  "sleep_seconds": 8.0,
 
   "rotation_days": 3
 }
