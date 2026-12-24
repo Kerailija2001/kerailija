@@ -98,7 +98,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Satunnainen aloitusviive
         run: sleep $((RANDOM % 45))
-              - name: Keruu, osa ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
+      - name: Keruu, osa ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
         run: >
           python flightwatch.py
           --shard ${{ matrix.shard }}/${{ needs.prepare.outputs.count }}
