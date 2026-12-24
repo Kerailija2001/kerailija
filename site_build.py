@@ -341,6 +341,8 @@ def build(conn, out, max_min, active=None):
         "built": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "latest": latest,
         "n_runs": len(runs),
+        "searches_ok": conn.execute("SELECT COUNT(*) FROM fare_min WHERE collected_at = ?", (latest,)).fetchone()[0],
+        "searches_failed": conn.execute("SELECT COUNT(*) FROM errors WHERE collected_at = ?", (latest,)).fetchone()[0],
         "max_hours": round(max_min / 60) if max_min < 10 ** 8 else None,
         "routes": routes,
         "deals": top[:12],
